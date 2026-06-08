@@ -18,6 +18,38 @@ Turbo Whisper is a **free, open source** voice dictation and transcription app f
 
 [Screencast_20260122_152835.webm](https://github.com/user-attachments/assets/0d53b4d5-377c-49bb-9463-24cdfdc02946)
 
+## 🇪🇸 Este fork: dictado local en español, rápido, para Linux/Wayland
+
+> Esta rama (`wayland-es-local`) adapta turbo-whisper para un dictado **100 % local, privado y rápido** en Linux, con teclado **español** y escritorio **GNOME/Wayland**.
+
+**Qué añade sobre el original:**
+
+- **Motor local Parakeet** en lugar de Whisper en la nube: transcribe en CPU en **~0,2 s** (≈8× más rápido que faster-whisper small), sin GPU. Vive en un servidor aparte: **[rubdttcom/parakeet-server](https://github.com/rubdttcom/parakeet-server)**.
+- **Tecleo correcto en layout español**: acentos (tecla muerta), `ñ`, `¿` `¡`, con velocidad variable para que los caracteres compuestos no se atropellen (evita que "café" salga "caef").
+- **Atajo global fiable en Wayland**: endpoint HTTP `/toggle` + atajo nativo de GNOME (ni `pynput` ni el portal funcionan bien en Wayland).
+
+### Instalación (Fedora / GNOME Wayland)
+
+**1. Motor de transcripción** (una vez):
+
+```bash
+git clone https://github.com/rubdttcom/parakeet-server
+cd parakeet-server && ./download-model.sh && ./container.sh up
+```
+
+**2. Cliente** — un solo script lo deja todo listo (deps, permisos de teclado, venv, `config.json`, atajo de GNOME, lanzador y servicio de arranque automático):
+
+```bash
+git clone -b wayland-es-local https://github.com/rubdttcom/turbo-whisper
+cd turbo-whisper && ./bootstrap.sh
+```
+
+La primera vez, cierra sesión y vuelve a entrar (para entrar en el grupo `input`, necesario para el auto-tecleo). Después: **pulsa `Ctrl+Shift+Space` y dicta**.
+
+> El resto de este README es la documentación del proyecto base ([knowall-ai/turbo-whisper](https://github.com/knowall-ai/turbo-whisper)), del que esto es un fork.
+
+---
+
 ## Features
 
 - **Global hotkey** (Ctrl+Shift+Space) to start/stop recording from anywhere
