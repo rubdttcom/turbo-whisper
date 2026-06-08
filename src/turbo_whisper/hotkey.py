@@ -129,6 +129,19 @@ class PortalHotkeyManager:
 
         self._running = True
 
+        # Register our app id with the host portal registry first.
+        # GNOME's GlobalShortcuts portal refuses sessions from unsandboxed
+        # apps that have not registered an app id ("An app id is required").
+        try:
+            self._portal.Register(
+                "turbo-whisper",
+                {},
+                dbus_interface="org.freedesktop.host.portal.Registry",
+            )
+            print("Portal: Registered app id 'turbo-whisper'")
+        except Exception as e:
+            print(f"Portal: Registry.Register failed (continuing anyway): {e}")
+
         # Create session
         options = {
             "handle_token": self._dbus.String("turbo_whisper"),
