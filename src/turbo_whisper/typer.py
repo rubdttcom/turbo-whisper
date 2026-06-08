@@ -1,5 +1,6 @@
 """Auto-type functionality - cross-platform using PyAutoGUI and evdev."""
 
+import os
 import platform
 import shutil
 import subprocess
@@ -15,6 +16,10 @@ class Typer:
         self._uinput = None
         self._evdev_available = False
         self._typing_delay = typing_delay_ms / 1000.0  # Convert to seconds
+        # Pausa extra SOLO para caracteres multi-tecla (tecla muerta + vocal,
+        # p.ej. á é í ó ú ü): da tiempo a que el compositor procese la tecla
+        # muerta antes de la vocal y no se reordene (ej. "café" -> "caef").
+        self._compose_delay = 0.020  # 20 ms entre pasos de un acento
 
         if self.system == "Linux":
             self._setup_linux()
@@ -147,6 +152,40 @@ class Typer:
             "`": (ecodes.KEY_GRAVE, False),
             "~": (ecodes.KEY_GRAVE, True),
         }
+
+        # --- Spanish (es) layout: acentos, ñ y signos invertidos ---
+        # En el layout 'es', la tecla muerta de acento agudo (´) / diéresis (¨)
+        # está en la posición US "'" (KEY_APOSTROPHE). Pulsarla y luego una
+        # vocal compone á é í ó ú. (La posición US '[' es el acento GRAVE.)
+        DEAD_ACUTE = ecodes.KEY_APOSTROPHE
+        vowels = {"a": ecodes.KEY_A, "e": ecodes.KEY_E, "i": ecodes.KEY_I,
+                  "o": ecodes.KEY_O, "u": ecodes.KEY_U}
+        accented = {"a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú"}
+        for v, vk in vowels.items():
+            acc = accented[v]
+            key_map[acc] = [(DEAD_ACUTE, False), (vk, False)]          # á
+            key_map[acc.upper()] = [(DEAD_ACUTE, False), (vk, True)]   # Á
+        # Diéresis ü (tecla muerta ¨ = Shift sobre la de acento agudo)
+        key_map["ü"] = [(DEAD_ACUTE, True), (ecodes.KEY_U, False)]
+        key_map["Ü"] = [(DEAD_ACUTE, True), (ecodes.KEY_U, True)]
+
+        # Teclas de un solo paso que en el layout español están en otra posición
+        # que en US (ñ, signos invertidos, y símbolos del bloque numérico).
+        # OJO: ';' ':' '"' '/' '(' ')' '=' etc. sobrescriben a propósito sus
+        # entradas US de arriba (la posición US de ';' produce 'ñ' en 'es').
+        key_map.update({
+            "ñ": (ecodes.KEY_SEMICOLON, False), "Ñ": (ecodes.KEY_SEMICOLON, True),
+            "¡": (ecodes.KEY_EQUAL, False),     "¿": (ecodes.KEY_EQUAL, True),
+            ";": (ecodes.KEY_COMMA, True),      ":": (ecodes.KEY_DOT, True),
+            '"': (ecodes.KEY_2, True),          "·": (ecodes.KEY_3, True),
+            "&": (ecodes.KEY_6, True),          "/": (ecodes.KEY_7, True),
+            "(": (ecodes.KEY_8, True),          ")": (ecodes.KEY_9, True),
+            "=": (ecodes.KEY_0, True),          "'": (ecodes.KEY_MINUS, False),
+            "?": (ecodes.KEY_MINUS, True),      "-": (ecodes.KEY_SLASH, False),
+            "_": (ecodes.KEY_SLASH, True),      "+": (ecodes.KEY_RIGHTBRACE, False),
+            "*": (ecodes.KEY_RIGHTBRACE, True), "<": (ecodes.KEY_102ND, False),
+            ">": (ecodes.KEY_102ND, True),
+        })
         return key_map
 
     def type_text(self, text: str) -> bool:
@@ -195,14 +234,16 @@ class Typer:
             except Exception as e:
                 print(f"evdev typing failed: {e}")
 
-        # Fallback to PyAutoGUI (works on X11)
-        try:
-            import pyautogui
+        # Fallback to PyAutoGUI (works on X11 only). On Wayland it cannot inject
+        # keystrokes and importing it can hard-crash the process, so skip it.
+        if not os.environ.get("WAYLAND_DISPLAY"):
+            try:
+                import pyautogui
 
-            pyautogui.write(text, interval=0.01)
-            return True
-        except Exception as e:
-            print(f"PyAutoGUI fallback failed: {e}")
+                pyautogui.write(text, interval=0.01)
+                return True
+            except Exception as e:
+                print(f"PyAutoGUI fallback failed: {e}")
 
         # Last resort: clipboard
         if self.copy_to_clipboard(text):
@@ -218,9 +259,16 @@ class Typer:
         ecodes = self._ecodes
 
         for char in text:
-            if char in self._key_map:
-                keycode, needs_shift = self._key_map[char]
+            entry = self._key_map.get(char)
+            if entry is None:
+                continue
 
+            # An entry is either a single (keycode, shift) or a list of them
+            # (multi-step, e.g. dead-accent key followed by a vowel -> á).
+            steps = entry if isinstance(entry, list) else [entry]
+            multi = len(steps) > 1
+
+            for i, (keycode, needs_shift) in enumerate(steps):
                 if needs_shift:
                     self._uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 1)
                     self._uinput.syn()
@@ -236,8 +284,13 @@ class Typer:
                     self._uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 0)
                     self._uinput.syn()
 
-                # Small delay between characters to prevent dropped keystrokes
-                time.sleep(self._typing_delay)
+                # Entre la tecla muerta y la vocal: pausa para que componga bien
+                if multi and i < len(steps) - 1:
+                    time.sleep(self._compose_delay)
+
+            # Tras un acento, pausa extra antes del siguiente carácter para no
+            # reordenarlo; el resto va a la velocidad normal (rápida).
+            time.sleep(self._compose_delay if multi else self._typing_delay)
 
         return True
 
