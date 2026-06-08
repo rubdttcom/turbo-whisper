@@ -10,6 +10,7 @@ class IntegrationHandler(BaseHTTPRequestHandler):
     """Handler for integration API requests."""
 
     ready_timestamp: float = 0
+    toggle_callback = None  # set by the app; invoked on POST /toggle
 
     def do_POST(self):
         """Handle POST requests."""
@@ -19,6 +20,17 @@ class IntegrationHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"status": "ok"}')
+        elif self.path == "/toggle":
+            # External trigger to start/stop recording (e.g. a GNOME shortcut).
+            if IntegrationHandler.toggle_callback is not None:
+                IntegrationHandler.toggle_callback()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status": "toggled"}')
+            else:
+                self.send_response(503)
+                self.end_headers()
         else:
             self.send_response(404)
             self.end_headers()

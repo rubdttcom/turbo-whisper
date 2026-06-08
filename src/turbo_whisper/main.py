@@ -1003,14 +1003,15 @@ class TurboWhisper:
         if self.hotkey_manager is None:
             print("Warning: Global hotkeys not available on this platform")
 
-        # Integration server for Claude Code
-        self.integration_server = None
-        if self.config.claude_integration:
-            from .integration_server import IntegrationServer
+        # Integration server for Claude Code + external /toggle trigger.
+        # Started unconditionally so a GNOME global shortcut can POST /toggle
+        # to start/stop recording (reliable on Wayland, unlike pynput/portal).
+        from .integration_server import IntegrationHandler, IntegrationServer
 
-            self.integration_server = IntegrationServer(self.config.claude_integration_port)
-            if not self.integration_server.start():
-                self.integration_server = None
+        IntegrationHandler.toggle_callback = lambda: self.signals.toggle_recording.emit()
+        self.integration_server = IntegrationServer(self.config.claude_integration_port)
+        if not self.integration_server.start():
+            self.integration_server = None
 
     def _setup_tray(self) -> None:
         """Set up system tray icon."""
