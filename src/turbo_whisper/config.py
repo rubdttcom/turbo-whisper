@@ -36,6 +36,14 @@ class Config:
     api_url: str = "https://whisper.weeksfamily.me/v1/audio/transcriptions"
     api_key: str = ""
 
+    # Modo de transcripción:
+    #   "batch"     -> graba al soltar, transcribe el clip entero y teclea (POST).
+    #   "streaming" -> dicta en vivo: envía el audio por WebSocket y teclea el
+    #                  texto confirmado conforme llega (servidor cache-aware).
+    mode: str = "batch"
+    # Endpoint WebSocket para el modo streaming (servidor parakeet-server).
+    stream_url: str = "ws://localhost:8000/v1/audio/stream"
+
     # Hotkey settings (using pynput key names)
     # Default: F8 on Windows (Alt+Space conflicts with window menu)
     #          Alt+Space on Linux/macOS

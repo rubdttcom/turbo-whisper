@@ -252,11 +252,35 @@ class Typer:
 
         return False
 
+    def _clear_modifiers(self) -> None:
+        """Suelta (envía 'up') los modificadores antes de inyectar texto.
+
+        Evita que un modificador FÍSICO que el usuario aún tenga pulsado (p.ej.
+        el Ctrl+Shift del atajo Ctrl+Shift+Space, sobre todo al parar el dictado)
+        se combine con las teclas que inyectamos y dispare atajos como Ctrl+O.
+        Es el patrón habitual de ydotool/wtype antes de teclear sintéticamente.
+        """
+        ec = self._ecodes
+        for mod in (
+            ec.KEY_LEFTCTRL, ec.KEY_RIGHTCTRL,
+            ec.KEY_LEFTSHIFT, ec.KEY_RIGHTSHIFT,
+            ec.KEY_LEFTALT, ec.KEY_RIGHTALT,
+            ec.KEY_LEFTMETA, ec.KEY_RIGHTMETA,
+        ):
+            try:
+                self._uinput.write(ec.EV_KEY, mod, 0)
+            except Exception:
+                pass
+        self._uinput.syn()
+
     def _type_evdev(self, text: str) -> bool:
         """Type text using evdev UInput (works on Wayland)."""
         import time
 
         ecodes = self._ecodes
+
+        # Limpia modificadores físicos/colgados antes de inyectar (ver arriba).
+        self._clear_modifiers()
 
         for char in text:
             entry = self._key_map.get(char)

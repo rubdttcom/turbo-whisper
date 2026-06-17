@@ -59,6 +59,7 @@ class SignalBridge(QObject):
     transcription_complete = pyqtSignal(str)
     transcription_error = pyqtSignal(str)
     show_status = pyqtSignal(str)
+    stream_done = pyqtSignal(str)  # texto completo al cerrar una sesión streaming
 
 
 class TickMarksWidget(QWidget):
@@ -938,6 +939,7 @@ class RecordingWindow(QWidget):
         y = int(screen.height() * 0.3)  # Upper third of screen
         self.move(x, y)
 
+
     def mousePressEvent(self, event) -> None:
         """Handle mouse press for dragging."""
         if event.button() == Qt.MouseButton.LeftButton:
@@ -982,12 +984,14 @@ class TurboWhisper:
         # State
         self.is_recording = False
         self._pending_waveform_data = None  # Thread-safe buffer for waveform data
+        self.stream_session = None  # Sesión de streaming activa (modo "streaming")
 
         # Connect signals
         self.signals.toggle_recording.connect(self._toggle_recording)
         self.signals.transcription_complete.connect(self._on_transcription_complete)
         self.signals.transcription_error.connect(self._on_transcription_error)
         self.signals.show_status.connect(self.window.set_status)
+        self.signals.stream_done.connect(self._on_stream_done)
         self.window.cancel_requested.connect(self._cancel_recording)
 
         # Timer to poll waveform data from recorder thread (avoids cross-thread signal issues)
@@ -1107,25 +1111,102 @@ class TurboWhisper:
         self.toggle_action.setText("Stop Recording")
         self._update_icons(recording=True)
 
-        # Show window (don't steal focus from current app)
-        self.window.waveform.set_recording(True)
-        self.window.set_recording_hint(recording=True)
-        self.window.set_status("Listening", animate=True)
+        streaming = self.config.mode == "streaming"
 
-        # Hide settings panel if open (it changes window focus behavior)
-        if self.window.settings_panel.isVisible():
-            self.window._toggle_settings()
+        # En streaming TECLEAMOS en vivo, así que la app del usuario debe MANTENER
+        # el foco del teclado: mostrar/levantar nuestra ventana se lo roba en
+        # Wayland y las pulsaciones se pierden. Por eso en streaming NO mostramos
+        # la ventana (solo notificación en bandeja). En batch sí, porque allí se
+        # teclea después de ocultarla.
+        if not streaming:
+            self.window.waveform.set_recording(True)
+            self.window.set_recording_hint(recording=True)
+            self.window.set_status("Listening", animate=True)
+            # Hide settings panel if open (it changes window focus behavior)
+            if self.window.settings_panel.isVisible():
+                self.window._toggle_settings()
+            self.window.center_on_screen()
+            self.window.show()
+            self.window.raise_()
+            # Start waveform polling timer
+            self._pending_waveform_data = None
+            self._waveform_timer.start()
+            self.recorder.start(level_callback=self._on_audio_level)
+        else:
+            if not self._start_streaming():
+                return  # falló la conexión: ya se reseteó el estado
+            # Sin ventana (cualquier toplevel Qt roba el foco del teclado en
+            # este Wayland y las pulsaciones inyectadas no llegarían al editor).
+            # Indicador = notificación persistente, que no roba foco.
+            self._show_dictation_indicator()
 
-        self.window.center_on_screen()
-        self.window.show()
-        self.window.raise_()
+    def _show_dictation_indicator(self) -> None:
+        """Indicador de 'dictando en vivo': SOLO el icono de bandeja.
 
-        # Start waveform polling timer
-        self._pending_waveform_data = None
-        self._waveform_timer.start()
+        El icono ya se pone rojo al grabar (vía _update_icons) y aquí ajustamos
+        su tooltip. No se usa notificación: roba la atención y Qt no detecta bien
+        la bandeja en Wayland (isSystemTrayAvailable miente), así que cualquier
+        gate sobre ella acababa mostrando la notificación igualmente."""
+        try:
+            self.tray.setToolTip("🎙 Turbo Whisper — dictando en vivo…")
+        except Exception:
+            pass
 
-        # Start recording
-        self.recorder.start(level_callback=self._on_audio_level)
+    def _hide_dictation_indicator(self) -> None:
+        # Restaura el tooltip de la bandeja al estado normal.
+        try:
+            hotkey_str = "+".join(k.capitalize() for k in self.config.hotkey)
+            self.tray.setToolTip(f"Turbo Whisper - Press {hotkey_str} to dictate")
+        except Exception:
+            pass
+
+    def _start_streaming(self) -> bool:
+        """Abre la sesión WS y arranca el micro enviándole audio en vivo.
+
+        Teclea cada fragmento confirmado conforme llega (sin borrar nada, porque
+        el servidor solo emite texto ya comprometido). Devuelve False si no se
+        pudo conectar (y deja la app en estado idle)."""
+        from .stream_client import StreamingSession
+
+        def type_fragment(text: str, eou: bool = False) -> None:
+            # Se ejecuta en el hilo lector de la sesión; es el único que teclea
+            # durante el streaming, así que no hay concurrencia con el hilo Qt.
+            if text and self.config.auto_paste:
+                try:
+                    self.typer.type_text(text)
+                except Exception as e:
+                    print(f"streaming type error: {e}")
+
+        def on_error(msg: str) -> None:
+            self.signals.transcription_error.emit(f"Streaming: {msg}")
+
+        self.stream_session = StreamingSession(
+            self.config.stream_url,
+            language=self.config.language,
+            on_text=type_fragment,
+            on_final=lambda t: type_fragment(t, True),
+            on_error=on_error,
+        )
+        try:
+            self.stream_session.start()
+        except Exception as e:
+            self.stream_session = None
+            self.is_recording = False
+            self.toggle_action.setText("Start Recording")
+            self._update_icons(recording=False)
+            self._waveform_timer.stop()
+            self.window.waveform.set_recording(False)
+            self.window.hide()
+            self.signals.transcription_error.emit(
+                f"No se pudo conectar al streaming ({self.config.stream_url}): {e}"
+            )
+            return False
+
+        self.recorder.start(
+            level_callback=self._on_audio_level,
+            frame_callback=self.stream_session.feed_int16,
+        )
+        return True
 
     def _cancel_recording(self) -> None:
         """Cancel recording without transcribing."""
@@ -1141,6 +1222,13 @@ class TurboWhisper:
 
         # Stop recording and discard audio
         self.recorder.stop()
+
+        # Streaming: cerrar la sesión (lo ya tecleado se queda; no se borra).
+        if self.stream_session is not None:
+            self._hide_dictation_indicator()
+            sess = self.stream_session
+            self.stream_session = None
+            threading.Thread(target=lambda: sess.stop(wait=0.1), daemon=True).start()
 
         # Hide window
         self.window.waveform.set_recording(False)
@@ -1169,6 +1257,22 @@ class TurboWhisper:
         self.window.waveform.set_recording(False)
         self.window.set_recording_hint(recording=False)
         self.window.set_status("Processing", animate=True)
+
+        # Modo streaming: el texto ya se ha ido tecleando en vivo. Paramos el
+        # micro, mandamos EOS (el servidor devuelve la cola final, que se teclea)
+        # y cerramos en segundo plano.
+        if self.config.mode == "streaming" and self.stream_session is not None:
+            self._hide_dictation_indicator()
+            self.recorder.stop()
+            sess = self.stream_session
+            self.stream_session = None
+
+            def finish():
+                full = sess.stop()
+                self.signals.stream_done.emit(full)
+
+            threading.Thread(target=finish, daemon=True).start()
+            return
 
         # Stop recording and get audio
         audio_data = self.recorder.stop()
@@ -1316,6 +1420,19 @@ class TurboWhisper:
                 QSystemTrayIcon.MessageIcon.Warning,
                 2000,
             )
+
+    def _on_stream_done(self, full_text: str) -> None:
+        """Cierre de una sesión de streaming: el texto ya se tecleó en vivo;
+        aquí solo actualizamos el indicador y el historial."""
+        self._hide_dictation_indicator()
+        self.window.hide()
+        full_text = (full_text or "").strip()
+        # En streaming el texto YA se tecleó en vivo: solo lo guardamos en el
+        # historial. NO copiamos al portapapeles (pisaría el del usuario) ni
+        # mostramos notificación (el icono de bandeja es el único indicador).
+        if full_text:
+            self.config.add_to_history(full_text)
+            self.window._refresh_history()
 
     def _on_transcription_error(self, error: str) -> None:
         """Handle transcription error."""

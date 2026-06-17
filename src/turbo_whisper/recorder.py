@@ -61,6 +61,7 @@ class AudioRecorder:
         self.frames: list[bytes] = []
         self.is_recording = False
         self.level_callback = None
+        self.frame_callback = None
         self._actual_sample_rate = config.sample_rate
         self.waveform_buffer = deque(maxlen=100)
         self._record_thread = None
@@ -100,12 +101,19 @@ class AudioRecorder:
                 pass
         return devices
 
-    def start(self, level_callback=None) -> None:
-        """Start recording audio."""
+    def start(self, level_callback=None, frame_callback=None) -> None:
+        """Start recording audio.
+
+        level_callback(level, waveform_buffer): para la animación del orbe.
+        frame_callback(data: bytes): se llama con cada chunk crudo (int16 mono
+            16 kHz) según se captura — usado por el modo streaming para enviar
+            el audio en vivo. El batch lo ignora (None).
+        """
         if self.is_recording:
             return
 
         self.level_callback = level_callback
+        self.frame_callback = frame_callback
         self.frames = []
         self.is_recording = True
 
@@ -129,6 +137,9 @@ class AudioRecorder:
                 data = self.stream.read(self.config.chunk_size, exception_on_overflow=False)
                 self.frames.append(data)
                 frame_count += 1
+
+                if self.frame_callback:
+                    self.frame_callback(data)
 
                 audio_data = np.frombuffer(data, dtype=np.int16)
                 level = np.abs(audio_data).mean() / 32768.0
