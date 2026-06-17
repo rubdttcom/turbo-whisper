@@ -401,6 +401,25 @@ class RecordingWindow(QWidget):
         settings_layout.addWidget(mic_label)
         settings_layout.addWidget(self.mic_combo)
 
+        # Modo de transcripción: batch (al soltar) o streaming (en vivo).
+        mode_label = QLabel("Mode")
+        self.mode_combo = QComboBox()
+        self.mode_combo.setStyleSheet(self.mic_combo.styleSheet())
+        self.mode_combo.addItem("Batch — transcribe on stop", "batch")
+        self.mode_combo.addItem("Streaming — type live as you speak", "streaming")
+        _mode_idx = self.mode_combo.findData(getattr(self.config, "mode", "batch"))
+        if _mode_idx >= 0:
+            self.mode_combo.setCurrentIndex(_mode_idx)
+        settings_layout.addWidget(mode_label)
+        settings_layout.addWidget(self.mode_combo)
+
+        # URL del WebSocket (solo se usa en modo streaming).
+        stream_label = QLabel("Stream URL (streaming mode)")
+        self.stream_url_input = QLineEdit(getattr(self.config, "stream_url", ""))
+        self.stream_url_input.setPlaceholderText("ws://localhost:8000/v1/audio/stream")
+        settings_layout.addWidget(stream_label)
+        settings_layout.addWidget(self.stream_url_input)
+
         # Gain slider with dynamic level display in groove
         # 0-200% range, with 100% (1.0x) in the middle
         gain_row = QHBoxLayout()
@@ -745,6 +764,10 @@ class RecordingWindow(QWidget):
         # Save selected microphone
         self.config.input_device_index = self.mic_combo.currentData()
         self.config.input_device_name = self.mic_combo.currentText()
+        # Modo de transcripción + URL de streaming (efecto inmediato: el siguiente
+        # dictado ya usa el modo nuevo, sin reiniciar la app).
+        self.config.mode = self.mode_combo.currentData()
+        self.config.stream_url = self.stream_url_input.text().strip() or self.config.stream_url
         self.config.save()
         # Brief confirmation
         self.save_btn.setText("✓ Saved!")
