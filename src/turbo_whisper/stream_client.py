@@ -37,6 +37,7 @@ class StreamingSession:
         self._reader = None
         self._final = threading.Event()
         self._full = []
+        self._failed = False  # se marca al primer fallo de envío (pipe roto)
 
     def start(self) -> None:
         self._ws = websocket.create_connection(self.url, max_size=None, timeout=10)
@@ -78,14 +79,21 @@ class StreamingSession:
 
     def feed_int16(self, data: bytes) -> None:
         """Envía un chunk de audio int16 mono 16k como PCM float32."""
-        if not self._ws:
+        # Si la sesión ya falló (pipe roto), no seguimos alimentando un socket
+        # muerto ni re-notificamos: el error se reporta UNA sola vez.
+        if not self._ws or self._failed:
             return
         samples = (np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0)
         try:
             self._ws.send_binary(samples.tobytes())
         except Exception as e:
+            self._failed = True
             if self.on_error:
                 self.on_error(str(e))
+
+    def is_alive(self) -> bool:
+        """False una vez que un envío ha fallado (sesión inutilizable)."""
+        return self._ws is not None and not self._failed
 
     def stop(self, wait: float = 2.0) -> str:
         """Envía EOS, espera la cola final y cierra. Devuelve el texto completo."""

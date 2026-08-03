@@ -60,6 +60,8 @@ class SignalBridge(QObject):
     transcription_error = pyqtSignal(str)
     show_status = pyqtSignal(str)
     stream_done = pyqtSignal(str)  # texto completo al cerrar una sesión streaming
+    stream_failed = pyqtSignal(str)  # un envío de streaming falló (pipe roto)
+    stream_reconnect_failed = pyqtSignal(str)  # la reconexión transparente no pudo
 
 
 class TickMarksWidget(QWidget):
@@ -1015,7 +1017,10 @@ class TurboWhisper:
         self.signals.transcription_error.connect(self._on_transcription_error)
         self.signals.show_status.connect(self.window.set_status)
         self.signals.stream_done.connect(self._on_stream_done)
+        self.signals.stream_failed.connect(self._on_stream_failed)
+        self.signals.stream_reconnect_failed.connect(self._on_stream_reconnect_failed)
         self.window.cancel_requested.connect(self._cancel_recording)
+        self._reconnecting = False
 
         # Timer to poll waveform data from recorder thread (avoids cross-thread signal issues)
         self._waveform_timer = QTimer()
@@ -1183,12 +1188,9 @@ class TurboWhisper:
         except Exception:
             pass
 
-    def _start_streaming(self) -> bool:
-        """Abre la sesión WS y arranca el micro enviándole audio en vivo.
-
-        Teclea cada fragmento confirmado conforme llega (sin borrar nada, porque
-        el servidor solo emite texto ya comprometido). Devuelve False si no se
-        pudo conectar (y deja la app en estado idle)."""
+    def _make_stream_session(self):
+        """Crea una StreamingSession con los callbacks cableados (teclear en vivo
+        + reportar fallo). Reutilizada por _start_streaming y la reconexión."""
         from .stream_client import StreamingSession
 
         def type_fragment(text: str, eou: bool = False) -> None:
@@ -1201,15 +1203,25 @@ class TurboWhisper:
                     print(f"streaming type error: {e}")
 
         def on_error(msg: str) -> None:
-            self.signals.transcription_error.emit(f"Streaming: {msg}")
+            # feed_int16 solo dispara esto UNA vez por sesión; lo enrutamos a la
+            # reconexión transparente (no spamea notificaciones).
+            self.signals.stream_failed.emit(str(msg))
 
-        self.stream_session = StreamingSession(
+        return StreamingSession(
             self.config.stream_url,
             language=self.config.language,
             on_text=type_fragment,
             on_final=lambda t: type_fragment(t, True),
             on_error=on_error,
         )
+
+    def _start_streaming(self) -> bool:
+        """Abre la sesión WS y arranca el micro enviándole audio en vivo.
+
+        Teclea cada fragmento confirmado conforme llega (sin borrar nada, porque
+        el servidor solo emite texto ya comprometido). Devuelve False si no se
+        pudo conectar (y deja la app en estado idle)."""
+        self.stream_session = self._make_stream_session()
         try:
             self.stream_session.start()
         except Exception as e:
@@ -1230,6 +1242,69 @@ class TurboWhisper:
             frame_callback=self.stream_session.feed_int16,
         )
         return True
+
+    def _on_stream_failed(self, msg: str) -> None:
+        """Un envío de streaming falló (pipe roto). Si seguimos dictando, intenta
+        reconectar de forma transparente en un hilo (no bloquea la UI); el micro
+        sigue grabando y solo re-vinculamos el callback a la nueva sesión."""
+        if not self.is_recording or self.config.mode != "streaming":
+            return
+        if getattr(self, "_reconnecting", False):
+            return
+        self._reconnecting = True
+        threading.Thread(target=self._reconnect_worker, args=(msg,), daemon=True).start()
+
+    def _reconnect_worker(self, prev_msg: str) -> None:
+        import time
+        try:
+            for _ in range(3):
+                if not self.is_recording:
+                    return
+                try:
+                    new_sess = self._make_stream_session()
+                    new_sess.start()
+                except Exception:
+                    time.sleep(0.4)
+                    continue
+                # Swap en caliente: el record loop lee recorder.frame_callback en
+                # cada frame, así que el micro nunca se detiene.
+                old = self.stream_session
+                self.stream_session = new_sess
+                self.recorder.frame_callback = new_sess.feed_int16
+                if old is not None:
+                    try:
+                        old.stop(wait=0.0)
+                    except Exception:
+                        pass
+                print("[stream] reconectado tras pipe roto", flush=True)
+                return
+            # Agotados los reintentos: parar limpio + UNA notificación.
+            self.signals.stream_reconnect_failed.emit(prev_msg)
+        finally:
+            self._reconnecting = False
+
+    def _on_stream_reconnect_failed(self, msg: str) -> None:
+        """No se pudo reconectar el streaming: parar el dictado limpiamente y
+        avisar UNA sola vez (en vez de inundar con 'tubería rota')."""
+        if self.is_recording:
+            self.is_recording = False
+            self.toggle_action.setText("Start Recording")
+            self._update_icons(recording=False)
+            self._waveform_timer.stop()
+            self.recorder.stop()
+            self._hide_dictation_indicator()
+            if self.stream_session is not None:
+                sess = self.stream_session
+                self.stream_session = None
+                threading.Thread(target=lambda: sess.stop(wait=0.1), daemon=True).start()
+            self.window.waveform.set_recording(False)
+            self.window.hide()
+        self.tray.showMessage(
+            "Turbo Whisper",
+            "Dictado interrumpido (servidor de streaming no disponible). Vuelve a intentarlo.",
+            QSystemTrayIcon.MessageIcon.Warning,
+            2500,
+        )
 
     def _cancel_recording(self) -> None:
         """Cancel recording without transcribing."""
