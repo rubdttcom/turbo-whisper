@@ -1240,6 +1240,7 @@ class TurboWhisper:
         self.recorder.start(
             level_callback=self._on_audio_level,
             frame_callback=self.stream_session.feed_int16,
+            keep_frames=False,
         )
         return True
 
@@ -1291,7 +1292,7 @@ class TurboWhisper:
             self.toggle_action.setText("Start Recording")
             self._update_icons(recording=False)
             self._waveform_timer.stop()
-            self.recorder.stop()
+            self.recorder.stop(encode=False)
             self._hide_dictation_indicator()
             if self.stream_session is not None:
                 sess = self.stream_session
@@ -1319,7 +1320,7 @@ class TurboWhisper:
         self._waveform_timer.stop()
 
         # Stop recording and discard audio
-        self.recorder.stop()
+        self.recorder.stop(encode=False)
 
         # Streaming: cerrar la sesión (lo ya tecleado se queda; no se borra).
         if self.stream_session is not None:
@@ -1361,7 +1362,7 @@ class TurboWhisper:
         # y cerramos en segundo plano.
         if self.config.mode == "streaming" and self.stream_session is not None:
             self._hide_dictation_indicator()
-            self.recorder.stop()
+            self.recorder.stop(encode=False)
             sess = self.stream_session
             self.stream_session = None
 
