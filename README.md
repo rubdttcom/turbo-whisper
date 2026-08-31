@@ -44,7 +44,7 @@ git clone -b wayland-es-local https://github.com/rubdttcom/turbo-whisper
 cd turbo-whisper && ./bootstrap.sh
 ```
 
-La primera vez, cierra sesión y vuelve a entrar (para entrar en el grupo `input`, necesario para el auto-tecleo). Después: **pulsa `Ctrl+Shift+Space` y dicta**.
+La primera vez, cierra sesión y vuelve a entrar (para entrar en el grupo `input`, necesario para el auto-tecleo). Después: **mantén pulsado el `Ctrl` derecho, dicta y suéltalo** (push-to-talk). Un toque corto deja la grabación enganchada; otro toque la para. `Ctrl+Shift+Space` sigue valiendo como atajo de reserva.
 
 > El resto de este README es la documentación del proyecto base ([knowall-ai/turbo-whisper](https://github.com/knowall-ai/turbo-whisper)), del que esto es un fork.
 
@@ -52,7 +52,8 @@ La primera vez, cierra sesión y vuelve a entrar (para entrar en el grupo `input
 
 ## Features
 
-- **Global hotkey** (Ctrl+Shift+Space) to start/stop recording from anywhere
+- **Push-to-talk** (hold the right Ctrl key) - or tap it to latch recording, like a toggle
+- **Global hotkey** works from anywhere, on Wayland as well as X11
 - **Waveform visualization** - see your audio levels in real-time with an animated orb
 - **OpenAI API compatible** - works with OpenAI Whisper API or self-hosted faster-whisper-server
 - **Multilingual** - supports 99 languages via Whisper
@@ -225,7 +226,9 @@ Create `~/.config/turbo-whisper/config.json` (Linux/macOS) or `%APPDATA%\turbo-w
 {
   "api_url": "https://api.openai.com/v1/audio/transcriptions",
   "api_key": "sk-your-api-key",
-  "hotkey": ["ctrl", "shift", "space"],
+  "hotkey": ["ctrl_r"],
+  "push_to_talk": true,
+  "ptt_tap_ms": 350,
   "language": "en",
   "auto_paste": true,
   "copy_to_clipboard": true,
@@ -265,16 +268,20 @@ source .venv/bin/activate  # Linux/macOS
 turbo-whisper
 ```
 
-1. Press **Ctrl+Shift+Space** to start recording
+1. **Hold** the hotkey (right Ctrl by default on Linux, F8 on Windows)
 2. Speak your text
-3. Press **Ctrl+Shift+Space** again to stop and transcribe
+3. **Release** the key to stop and transcribe
 4. Text is automatically typed into the focused window (wherever your cursor is)
+
+A short tap (under 350 ms) latches the recording instead of cutting it off: tap
+to start, tap again to stop. Uncheck *Push to talk* in the settings panel for
+plain press-to-start / press-to-stop.
 
 ### Keyboard Shortcuts
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+Space | Start/stop recording (configurable) |
+| Right Ctrl (hold) | Record while held; tap to latch (configurable) |
 | Esc | Cancel recording (when window is focused) |
 
 ### Custom Hotkey
@@ -286,7 +293,41 @@ Edit your config to change the hotkey:
 }
 ```
 
-Available modifiers: `ctrl`, `shift`, `alt`, `super`
+Available modifiers: `ctrl`, `shift`, `alt`, `super`. Add `_l` / `_r` to pick a
+side, e.g. `ctrl_r` for the right Ctrl only.
+
+### Push-to-talk
+
+Push-to-talk is on by default (`"push_to_talk": true`). Set it to `false` for a
+plain toggle, and tune `ptt_tap_ms` (default 350) to change how long a press
+must last to count as "held" instead of a tap.
+
+The default is the **right Ctrl key alone**: it types nothing, no desktop acts
+on it by itself, and applications only bind `Ctrl+<key>`, never Ctrl alone.
+
+**Avoid the Super (Windows) key for push-to-talk.** GNOME opens the Activities
+overview when Super is *released*, which is the push-to-talk gesture itself. If
+you still want Super, free the key first:
+
+```bash
+gsettings set org.gnome.mutter overlay-key ''
+# revert with: gsettings reset org.gnome.mutter overlay-key
+```
+
+Not sure what a key sends? Hold it while this probe runs, and it prints the
+exact config line to use:
+
+```bash
+sg input -c ".venv/bin/python tools/keyprobe.py"
+```
+
+A key that prints nothing cannot be used - the system never sees it (keyboard
+`Fn` keys and firmware macro keys behave this way).
+
+On Linux the hotkey is read from `/dev/input`, so it works under Wayland and
+X11 alike. Your user must be in the `input` group (`sudo usermod -aG input
+$USER`, then log out and back in). Set `TURBO_WHISPER_NO_EVDEV=1` to fall back
+to pynput.
 
 ### Autostart on Login
 

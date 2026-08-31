@@ -32,6 +32,8 @@ dependencies = [
     "python-xlib>=0.33",
     "pyautogui>=0.9.54",
     "websocket-client>=1.7.0",
+    # Global hotkeys (push-to-talk) and typing on Wayland read/write /dev/input.
+    "evdev>=1.6.0; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]

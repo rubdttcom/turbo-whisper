@@ -22,13 +22,13 @@
 
 |**Linux X11**
 |✅ PyAutoGUI/evdev
-|✅ pynput
+|✅ evdev (pynput fallback)
 |✅ PyAudio
 |✅ Qt flags
 
 |**Linux Wayland**
 |✅ evdev
-|✅ pynput (XWayland)
+|✅ evdev
 |✅ PyAudio+pipewire-alsa
 |✅ Qt flags
 |===
@@ -181,12 +181,20 @@ sudo udevadm trigger
 |===
 |Method |Windows |macOS |Linux X11 |Linux Wayland |Notes
 
+|**evdev (/dev/input)**
+|No
+|No
+|Yes
+|Yes
+|Reads the raw key events, so it is compositor independent and reports key
+ releases. Needs the user in the `input` group. Cannot suppress the key.
+
 |**pynput**
 |Yes
 |Yes
 |Yes
 |Via XWayland
-|Works on Wayland through XWayland compatibility
+|Only sees XWayland windows, so under GNOME/KDE Wayland it usually sees nothing
 
 |**xdg-desktop-portal GlobalShortcuts**
 |No
@@ -205,7 +213,76 @@ sudo udevadm trigger
 
 === Current Implementation
 
-Turbo Whisper uses **pynput** for global hotkeys. On Wayland, pynput works through XWayland compatibility layer, which is more reliable than the experimental xdg-desktop-portal GlobalShortcuts API.
+On Linux, Turbo Whisper uses **evdev** for global hotkeys and falls back to
+**pynput** when `/dev/input` is not readable (set `TURBO_WHISPER_NO_EVDEV=1` to
+force the fallback). Windows and macOS use pynput. The portal backend
+(`TURBO_WHISPER_USE_PORTAL=1`) stays available but remains experimental.
+
+evdev is the default on Linux for two reasons:
+
+* pynput only receives keys from XWayland windows, so it misses the hotkey when
+  the focused application is a native Wayland client.
+* Push-to-talk needs the key *release*, and only the raw device gives it
+  reliably. The portal `Deactivated` signal is wired too, but not every desktop
+  emits it.
+
+=== Push-to-talk
+
+Push-to-talk is the default (`push_to_talk: true`). Hold the hotkey to record,
+release it to transcribe. A tap shorter than `ptt_tap_ms` (350 ms) latches the
+recording instead, so the same key still works as a toggle: tap to start, tap
+again to stop. This keeps an accidental brush of the key from sending a 50 ms
+clip to the server.
+
+=== Choosing the push-to-talk key
+
+A push-to-talk key is held for seconds and then released, so it must satisfy
+four conditions:
+
+. It types no character while held.
+. Nothing on the desktop reacts to it, on press *or* on release.
+. Applications do not bind it on its own.
+. It is reachable without contorting the hand, and it leaves the other hand free.
+
+[cols="1,1,3"]
+|===
+|Candidate |Verdict |Reason
+
+|**Right Ctrl** (`ctrl_r`)
+|✅ Default on Linux
+|Types nothing, no desktop action of its own, and applications bind
+ `Ctrl+<key>` rather than bare Ctrl. Reachable with the right little finger.
+
+|Super / Windows key
+|❌
+|GNOME opens the Activities overview on Super *release* - the push-to-talk
+ gesture itself. Usable only after `gsettings set org.gnome.mutter overlay-key
+ ''`. Windows has the same problem with the Start menu and cannot be freed.
+
+|Right Alt / AltGr
+|❌
+|Needed to type `@`, `€`, `~` on many layouts.
+
+|Caps Lock
+|❌
+|Holding it toggles the lock state and the LED.
+
+|Right Shift
+|❌
+|Used constantly for capitals while typing.
+
+|F-key (F8 ...)
+|➖ Default on Windows
+|Safe, but many applications bind bare F-keys, and it needs a hand move.
+|===
+
+The app warns at startup if the hotkey is Super while GNOME still holds the
+overlay key.
+
+Injected keystrokes never re-trigger the hotkey: the evdev backend ignores our
+own virtual keyboard (`turbo-whisper-keyboard`). And because `Typer` releases the
+modifiers before typing (`_clear_modifiers`), holding Super while streaming does
+not turn the typed letters into `Super+<key>` desktop shortcuts.
 
 == Window Focus Management
 

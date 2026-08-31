@@ -32,7 +32,25 @@
 |Kill all instances: `pkill -9 -f turbo_whisper`. Remove lock file: `rm -f $XDG_RUNTIME_DIR/turbo-whisper.lock`. Restart app.
 
 |**Hotkey not working on Wayland**
-|pynput works via XWayland on Wayland. Ensure XWayland is running. Check if hotkey conflicts with system shortcuts in KDE Settings > Shortcuts.
+|Linux uses the evdev backend, which needs read access to `/dev/input/event*`: `sudo usermod -aG input $USER`, then log out and back in. Startup prints `Using evdev (/dev/input) for global hotkeys` when it works. Also check the key isn't taken by a desktop shortcut.
+
+|**GNOME opens the Activities overview every time I dictate**
+|You set the hotkey to Super. GNOME triggers the overview when Super is *released*, which is the push-to-talk gesture. Use the default right Ctrl (`"hotkey": ["ctrl_r"]`), or free the key: `gsettings set org.gnome.mutter overlay-key ''` (revert with `gsettings reset org.gnome.mutter overlay-key`).
+
+|**The push-to-talk key does nothing at all**
+|Find out what the key really sends: `sg input -c ".venv/bin/python tools/keyprobe.py"`, then hold it. The probe prints the exact `"hotkey"` line to paste into `~/.config/turbo-whisper/config.json`. A key that prints nothing is invisible to the system - a keyboard `Fn` key, or a macro key handled by the keyboard firmware - so pick another one. On many compact and TKL keyboards the `Fn` key sits right next to the right Ctrl.
+
+|**Push-to-talk fires when I press Ctrl+C, Ctrl+V, ...**
+|Your hotkey is plain `ctrl`, which matches both Ctrl keys and every Ctrl shortcut. Use `["ctrl_r"]` (right Ctrl only) instead - `_l` / `_r` pick one side.
+
+|**Push-to-talk records but never stops**
+|The release event is being lost. Check that the evdev backend is in use (see above); the pynput fallback misses releases on Wayland. As a workaround, tap the hotkey briefly to latch the recording, then tap again to stop.
+
+|**Recording stops the instant it starts**
+|A tap shorter than `ptt_tap_ms` (350 ms) latches recording instead of stopping it - tap again to stop. Raise `ptt_tap_ms` in `~/.config/turbo-whisper/config.json` if your taps still cut the dictation off.
+
+|**I prefer press-to-start / press-to-stop**
+|Uncheck *Push to talk* in the settings panel, or set `"push_to_talk": false` in `~/.config/turbo-whisper/config.json`.
 
 |**Transcription returns "You" or wrong text**
 |The microphone isn't capturing audio properly. Check audio levels in the app UI. If levels are near zero, see "Microphone not picking up audio" solution.

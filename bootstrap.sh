@@ -8,7 +8,8 @@
 #  - venv sobre el Python del SISTEMA (3.14) con --system-site-packages (dbus/gi
 #    son del SO y no se aíslan limpiamente). Usa `uv` si está, si no `venv`.
 #  - config.json apuntando al motor local.
-#  - atajo global de GNOME (Ctrl+Shift+Space -> /toggle por HTTP).
+#  - atajo de reserva de GNOME (Ctrl+Shift+Space -> /toggle por HTTP);
+#    el push-to-talk (Ctrl derecho) lo gestiona la app leyendo /dev/input.
 #  - lanzador + servicio systemd de usuario (arranque automático).
 #
 # NO instala la transcripción: eso vive en https://github.com/rubdttcom/parakeet-server
@@ -68,13 +69,14 @@ else
   "api_url": "http://localhost:8000/v1/audio/transcriptions",
   "language": "es",
   "claude_integration": false,
-  "hotkey": ["ctrl", "shift", "space"]
+  "hotkey": ["ctrl_r"],
+  "push_to_talk": true
 }
 JSON
-    echo "    Creado $CFG (motor local en :8000, idioma es)."
+    echo "    Creado $CFG (motor local en :8000, idioma es, push-to-talk con Ctrl derecho)."
 fi
 
-echo "==> [5/6] Lanzador + atajo global de GNOME (Ctrl+Shift+Space)"
+echo "==> [5/6] Lanzador + atajo de reserva de GNOME"
 # Lanzador en ~/.local/bin
 mkdir -p "$HOME/.local/bin"
 cat > "$HOME/.local/bin/turbo-whisper-local" <<EOF
@@ -83,7 +85,8 @@ exec "$DIR/.venv/bin/turbo-whisper" "\$@"
 EOF
 chmod +x "$HOME/.local/bin/turbo-whisper-local"
 
-# Atajo nativo de GNOME -> dispara /toggle por HTTP (fiable en Wayland).
+# Atajo nativo de GNOME -> dispara /toggle por HTTP. Reserva de pulsar-para-
+# arrancar/parar: el push-to-talk lo gestiona la app leyendo /dev/input.
 if command -v gsettings >/dev/null 2>&1; then
     S=org.gnome.settings-daemon.plugins.media-keys
     P=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/turbo-whisper/
@@ -99,7 +102,7 @@ if command -v gsettings >/dev/null 2>&1; then
     gsettings set $S.custom-keybinding:$P name "Turbo Whisper" 2>/dev/null || true
     gsettings set $S.custom-keybinding:$P command "curl -s -X POST http://localhost:7878/toggle" 2>/dev/null || true
     gsettings set $S.custom-keybinding:$P binding "<Control><Shift>space" 2>/dev/null || true
-    echo "    Atajo Ctrl+Shift+Space configurado en GNOME."
+    echo "    Atajo de reserva Ctrl+Shift+Space configurado en GNOME."
 else
     echo "    gsettings no disponible (¿no es GNOME?); configura el atajo a mano:"
     echo "      Ctrl+Shift+Space -> curl -s -X POST http://localhost:7878/toggle"

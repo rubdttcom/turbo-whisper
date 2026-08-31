@@ -84,7 +84,9 @@ Config file: `~/.config/turbo-whisper/config.json`
 Key settings:
 - `api_url`: Whisper API endpoint
 - `api_key`: API key (optional for self-hosted)
-- `hotkey`: Key combination as list, e.g., `["alt", "space"]`
+- `hotkey`: Key combination as list, e.g., `["ctrl_r"]` (Linux default; `_l`/`_r` pick a side)
+- `push_to_talk`: Hold the hotkey to record, release to transcribe (default `true`)
+- `ptt_tap_ms`: A press shorter than this latches recording instead (default 350)
 - `waveform_color`: Hex color for waveform bars
 - `auto_paste`: Whether to auto-type transcription
 

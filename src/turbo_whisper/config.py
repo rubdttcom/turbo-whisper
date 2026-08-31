@@ -9,15 +9,25 @@ from typing import TypedDict
 
 
 def _default_hotkey() -> list[str]:
-    """Return platform-appropriate default hotkey."""
+    """Return platform-appropriate default hotkey.
+
+    Push-to-talk is the default dictation style, so the key must be comfortable
+    to hold and safe to release. Linux uses the RIGHT Ctrl key alone: it types
+    nothing, no desktop acts on it by itself, and applications bind Ctrl+<key>,
+    never Ctrl alone. Super was rejected because GNOME opens the Activities
+    overview when Super is released - exactly the push-to-talk gesture. Windows
+    keeps F8 for the same reason (Win release opens the Start menu).
+    """
     import sys
     if sys.platform == "win32":
         # Alt+Space conflicts with Windows window menu
         # Ctrl+Shift+Space conflicts with various apps
         # Win+Shift+V conflicts with clipboard history
         return ["f8"]
-    else:
+    elif sys.platform == "darwin":
         return ["alt", "space"]
+    else:
+        return ["ctrl_r"]
 
 
 class HistoryEntry(TypedDict, total=False):
@@ -46,8 +56,14 @@ class Config:
 
     # Hotkey settings (using pynput key names)
     # Default: F8 on Windows (Alt+Space conflicts with window menu)
-    #          Alt+Space on Linux/macOS
+    #          Right Ctrl on Linux, Alt+Space on macOS
     hotkey: list[str] = field(default_factory=_default_hotkey)
+
+    # Push-to-talk (default): hold the hotkey to record, release to transcribe.
+    # A short tap (shorter than ptt_tap_ms) latches recording instead, so the
+    # same key still works as a toggle: tap to start, tap again to stop.
+    push_to_talk: bool = True
+    ptt_tap_ms: int = 350
 
     # Audio settings
     sample_rate: int = 16000

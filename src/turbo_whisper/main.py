@@ -17,6 +17,7 @@ from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -33,7 +34,7 @@ from PyQt6.QtWidgets import (
 
 from .api import WhisperAPIError, WhisperClient
 from .config import Config
-from .hotkey import create_hotkey_manager
+from .hotkey import create_hotkey_manager, format_hotkey
 from .icons import (
     get_check_icon,
     get_chevron_down_icon,
@@ -55,6 +56,8 @@ class SignalBridge(QObject):
     """Bridge for thread-safe Qt signals."""
 
     toggle_recording = pyqtSignal()
+    hotkey_pressed = pyqtSignal()  # push-to-talk: tecla pulsada
+    hotkey_released = pyqtSignal()  # push-to-talk: tecla soltada
     update_waveform = pyqtSignal(float, list)
     transcription_complete = pyqtSignal(str)
     transcription_error = pyqtSignal(str)
@@ -103,6 +106,9 @@ class RecordingWindow(QWidget):
 
     # Signal emitted when ESC is pressed to cancel
     cancel_requested = pyqtSignal()
+    # Emitida al guardar ajustes: la app recablea lo que dependa de ellos
+    # (p. ej. el backend de hotkey, que necesita saber si hay push-to-talk).
+    settings_saved = pyqtSignal()
 
     def __init__(self, config: Config):
         super().__init__()
@@ -194,8 +200,11 @@ class RecordingWindow(QWidget):
         status_layout.addStretch()
 
         # Hint label - show configured hotkey
-        self._hotkey_str = "+".join(k.title() for k in self.config.hotkey)
-        self.hints_label = QLabel(f"Start: {self._hotkey_str}")
+        self._hotkey_str = format_hotkey(self.config.hotkey)
+        self._ptt = bool(getattr(self.config, "push_to_talk", False))
+        self.hints_label = QLabel(
+            f"Hold: {self._hotkey_str}" if self._ptt else f"Start: {self._hotkey_str}"
+        )
         self.hints_label.setStyleSheet(
             """
             color: #666;
@@ -415,6 +424,28 @@ class RecordingWindow(QWidget):
         settings_layout.addWidget(mode_label)
         settings_layout.addWidget(self.mode_combo)
 
+        # Push-to-talk: mantener la tecla para dictar (por defecto) frente a
+        # pulsar para empezar y pulsar para parar.
+        self.ptt_check = QCheckBox("Push to talk — hold the hotkey to dictate")
+        self.ptt_check.setChecked(bool(getattr(self.config, "push_to_talk", True)))
+        self.ptt_check.setStyleSheet(
+            """
+            QCheckBox { color: #ccc; font-size: 11px; }
+            QCheckBox::indicator {
+                width: 14px;
+                height: 14px;
+                border: 1px solid #4a3070;
+                border-radius: 3px;
+                background: #2a1b3d;
+            }
+            QCheckBox::indicator:checked {
+                background: #84cc16;
+                border: 1px solid #84cc16;
+            }
+        """
+        )
+        settings_layout.addWidget(self.ptt_check)
+
         # URL del WebSocket (solo se usa en modo streaming).
         stream_label = QLabel("Stream URL (streaming mode)")
         self.stream_url_input = QLineEdit(getattr(self.config, "stream_url", ""))
@@ -575,9 +606,22 @@ class RecordingWindow(QWidget):
         else:
             self._status_timer.stop()
 
-    def set_recording_hint(self, recording: bool) -> None:
-        """Update hint text based on recording state."""
-        action = "Stop" if recording else "Start"
+    def set_recording_hint(self, recording: bool, latched: bool = False) -> None:
+        """Update hint text based on recording state.
+
+        En push-to-talk el texto refleja lo que hay que hacer ahora: mantener
+        para dictar, soltar para transcribir, o tocar de nuevo si la grabación
+        quedó enganchada por un toque corto."""
+        self._ptt = bool(getattr(self.config, "push_to_talk", False))
+        if self._ptt:
+            if latched:
+                action = "Tap to stop"
+            elif recording:
+                action = "Release"
+            else:
+                action = "Hold"
+        else:
+            action = "Stop" if recording else "Start"
         self.hints_label.setText(f"{action}: {self._hotkey_str}")
 
     def update_mic_level(self, level: float) -> None:
@@ -770,7 +814,11 @@ class RecordingWindow(QWidget):
         # dictado ya usa el modo nuevo, sin reiniciar la app).
         self.config.mode = self.mode_combo.currentData()
         self.config.stream_url = self.stream_url_input.text().strip() or self.config.stream_url
+        # Push-to-talk: el backend de hotkey se recablea al emitir settings_saved.
+        self.config.push_to_talk = self.ptt_check.isChecked()
         self.config.save()
+        self.set_recording_hint(recording=False)
+        self.settings_saved.emit()
         # Brief confirmation
         self.save_btn.setText("✓ Saved!")
         QTimer.singleShot(1500, lambda: self.save_btn.setText("Save Settings"))
@@ -1013,6 +1061,8 @@ class TurboWhisper:
 
         # Connect signals
         self.signals.toggle_recording.connect(self._toggle_recording)
+        self.signals.hotkey_pressed.connect(self._on_hotkey_press)
+        self.signals.hotkey_released.connect(self._on_hotkey_release)
         self.signals.transcription_complete.connect(self._on_transcription_complete)
         self.signals.transcription_error.connect(self._on_transcription_error)
         self.signals.show_status.connect(self.window.set_status)
@@ -1020,6 +1070,7 @@ class TurboWhisper:
         self.signals.stream_failed.connect(self._on_stream_failed)
         self.signals.stream_reconnect_failed.connect(self._on_stream_reconnect_failed)
         self.window.cancel_requested.connect(self._cancel_recording)
+        self.window.settings_saved.connect(self._restart_hotkeys)
         self._reconnecting = False
 
         # Timer to poll waveform data from recorder thread (avoids cross-thread signal issues)
@@ -1027,13 +1078,21 @@ class TurboWhisper:
         self._waveform_timer.timeout.connect(self._poll_waveform_data)
         self._waveform_timer.setInterval(30)  # Poll at ~33 FPS
 
-        # Hotkey - use appropriate backend for platform
+        # Push-to-talk state (véase _on_hotkey_press/_on_hotkey_release).
+        self._ptt_press_ts = 0.0
+        self._ptt_latched = False
+
+        # Hotkey - use appropriate backend for platform. En push-to-talk hace
+        # falta el evento de soltar, así que pasamos también on_release.
         self.hotkey_manager = create_hotkey_manager(
             self.config.hotkey,
-            lambda: self.signals.toggle_recording.emit(),
+            lambda: self.signals.hotkey_pressed.emit(),
+            (lambda: self.signals.hotkey_released.emit()) if self.config.push_to_talk else None,
         )
         if self.hotkey_manager is None:
             print("Warning: Global hotkeys not available on this platform")
+        if self.config.push_to_talk:
+            self._warn_if_hotkey_is_taken()
 
         # Integration server for Claude Code + external /toggle trigger.
         # Started unconditionally so a GNOME global shortcut can POST /toggle
@@ -1051,7 +1110,7 @@ class TurboWhisper:
 
         # Create simple icon (will use default if no icon available)
         self.tray.setIcon(get_tray_icon(64, recording=False))  # Orange when idle
-        hotkey_str = "+".join(k.capitalize() for k in self.config.hotkey)
+        hotkey_str = format_hotkey(self.config.hotkey)
         self.tray.setToolTip(f"Turbo Whisper - Press {hotkey_str} to dictate")
 
         # Context menu
@@ -1123,6 +1182,96 @@ class TurboWhisper:
         # Take focus so user can edit settings fields
         self.window.activateWindow()
 
+    def _restart_hotkeys(self) -> None:
+        """Recrea el backend de hotkey tras guardar ajustes.
+
+        El modo push-to-talk se decide al construirlo (pasa o no on_release),
+        así que un cambio en los ajustes obliga a rehacerlo."""
+        if self.hotkey_manager:
+            try:
+                self.hotkey_manager.stop()
+            except Exception as e:
+                print(f"Could not stop hotkey backend: {e}")
+        self._ptt_latched = False
+        self.hotkey_manager = create_hotkey_manager(
+            self.config.hotkey,
+            lambda: self.signals.hotkey_pressed.emit(),
+            (lambda: self.signals.hotkey_released.emit()) if self.config.push_to_talk else None,
+        )
+        if self.hotkey_manager:
+            self.hotkey_manager.start()
+        if self.config.push_to_talk:
+            self._warn_if_hotkey_is_taken()
+
+    def _warn_if_hotkey_is_taken(self) -> None:
+        """Avisa si GNOME se queda la tecla Super (abre la vista de Actividades).
+
+        GNOME dispara `overlay-key` al SOLTAR Super si no se pulsó otra tecla,
+        justo lo que hace el push-to-talk. No lo podemos interceptar desde la
+        app, así que se libera la tecla en el compositor."""
+        import shutil
+
+        if [k.lower() for k in self.config.hotkey] != ["super"]:
+            return
+        if "gnome" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+            return
+        if not shutil.which("gsettings"):
+            return
+        try:
+            out = subprocess.run(
+                ["gsettings", "get", "org.gnome.mutter", "overlay-key"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip().strip("'")
+        except (OSError, subprocess.SubprocessError):
+            return
+        if not out:
+            return
+        print(
+            "Warning: GNOME still uses Super for the Activities overview, so it "
+            "will open when you release the push-to-talk key.\n"
+            "         Free the key with: "
+            "gsettings set org.gnome.mutter overlay-key ''"
+        )
+
+    def _on_hotkey_press(self) -> None:
+        """Hotkey pulsada.
+
+        Push-to-talk: empieza a grabar. Si ya se está grabando enganchado
+        (latched por un toque corto), esta pulsación la terminará al soltar."""
+        if not self.config.push_to_talk:
+            self._toggle_recording()
+            return
+
+        self._ptt_press_ts = time.monotonic()
+        if self.is_recording:
+            return  # grabación enganchada: se decide en _on_hotkey_release
+        self._ptt_latched = False
+        self._start_recording()
+
+    def _on_hotkey_release(self) -> None:
+        """Hotkey soltada (solo push-to-talk).
+
+        Mantener y soltar = dictar y transcribir. Un toque corto engancha la
+        grabación (se queda grabando), y el siguiente toque la para: así un
+        resbalón con la tecla no manda un clip de 50 ms al servidor."""
+        if not self.config.push_to_talk or not self.is_recording:
+            return
+
+        if self._ptt_latched:
+            self._ptt_latched = False
+            self._stop_recording()
+            return
+
+        held_ms = (time.monotonic() - self._ptt_press_ts) * 1000
+        if held_ms < self.config.ptt_tap_ms:
+            self._ptt_latched = True
+            self.window.set_recording_hint(recording=True, latched=True)
+            return
+
+        self._stop_recording()
+
     def _toggle_recording(self) -> None:
         """Toggle recording state."""
         if self.is_recording:
@@ -1183,7 +1332,7 @@ class TurboWhisper:
     def _hide_dictation_indicator(self) -> None:
         # Restaura el tooltip de la bandeja al estado normal.
         try:
-            hotkey_str = "+".join(k.capitalize() for k in self.config.hotkey)
+            hotkey_str = format_hotkey(self.config.hotkey)
             self.tray.setToolTip(f"Turbo Whisper - Press {hotkey_str} to dictate")
         except Exception:
             pass
@@ -1313,6 +1462,7 @@ class TurboWhisper:
             return
 
         self.is_recording = False
+        self._ptt_latched = False
         self.toggle_action.setText("Start Recording")
         self._update_icons(recording=False)
 
@@ -1346,6 +1496,7 @@ class TurboWhisper:
             return
 
         self.is_recording = False
+        self._ptt_latched = False
         self.toggle_action.setText("Start Recording")
         self._update_icons(recording=False)
 
@@ -1557,7 +1708,7 @@ class TurboWhisper:
         if self.hotkey_manager:
             self.hotkey_manager.start()
 
-        hotkey_str = "+".join(k.title() for k in self.config.hotkey)
+        hotkey_str = format_hotkey(self.config.hotkey)
         self.tray.showMessage(
             "Turbo Whisper",
             f"Press {hotkey_str} to start dictating",
